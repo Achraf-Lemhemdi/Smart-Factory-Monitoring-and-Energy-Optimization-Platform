@@ -1,0 +1,136 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+<title>Smart Factory Monitoring & Energy Optimization Platform</title>
+<script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/mqtt/5.0.5/mqtt.min.js"></script>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: 'Segoe UI', sans-serif; background: #0d1117; color: #e6edf3; }
+  header { background: #161b22; padding: 16px 32px; display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #30363d; }
+  header h1 { font-size: 1.4rem; color: #58a6ff; }
+  .status { font-size: 0.85rem; color: #3fb950; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 16px; padding: 24px; }
+  .card { background: #161b22; border: 1px solid #30363d; border-radius: 12px; padding: 20px; }
+  .card h3 { font-size: 0.85rem; color: #8b949e; margin-bottom: 8px; text-transform: uppercase; letter-spacing: .5px; }
+  .card .value { font-size: 2.4rem; font-weight: 700; color: #58a6ff; }
+  .card .unit { font-size: 1rem; color: #8b949e; }
+  .card .bar { height: 6px; background: #21262d; border-radius: 3px; margin-top: 10px; }
+  .card .bar-fill { height: 100%; border-radius: 3px; transition: width .5s; }
+  .alert-panel { margin: 0 24px 24px; background: #161b22; border: 1px solid #30363d; border-radius: 12px; padding: 20px; }
+  .alert-panel h2 { color: #f85149; margin-bottom: 12px; }
+  .alert-item { background: #21262d; border-left: 4px solid #f85149; padding: 10px 14px; border-radius: 6px; margin-bottom: 8px; font-size: 0.9rem; }
+  .charts-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; padding: 0 24px 24px; }
+  .chart-card { background: #161b22; border: 1px solid #30363d; border-radius: 12px; padding: 20px; }
+  .chart-card h3 { font-size: 0.9rem; color: #8b949e; margin-bottom: 12px; }
+  canvas { max-height: 200px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>🏭 Smart Factory Monitor — Factory Zone 1</h1>
+  <span class="status" id="conn-status">● Connecting…</span>
+</header>
+
+<div class="grid">
+  <div class="card">
+    <h3>🌡 Temperature</h3>
+    <span class="value" id="val-temp">--</span><span class="unit"> °C</span>
+    <div class="bar"><div class="bar-fill" id="bar-temp" style="width:0%;background:#58a6ff;"></div></div>
+  </div>
+  <div class="card">
+    <h3>💧 Humidity</h3>
+    <span class="value" id="val-humid">--</span><span class="unit"> %</span>
+    <div class="bar"><div class="bar-fill" id="bar-humid" style="width:0%;background:#3fb950;"></div></div>
+  </div>
+  <div class="card">
+    <h3>🌀 Pressure</h3>
+    <span class="value" id="val-pressure">--</span><span class="unit"> hPa</span>
+    <div class="bar"><div class="bar-fill" id="bar-pressure" style="width:0%;background:#d2a8ff;"></div></div>
+  </div>
+  <div class="card">
+    <h3>📳 Vibration</h3>
+    <span class="value" id="val-vibration">--</span><span class="unit"> g</span>
+    <div class="bar"><div class="bar-fill" id="bar-vibration" style="width:0%;background:#f0883e;"></div></div>
+  </div>
+  <div class="card">
+    <h3>⚡ Current</h3>
+    <span class="value" id="val-current">--</span><span class="unit"> A</span>
+    <div class="bar"><div class="bar-fill" id="bar-current" style="width:0%;background:#ffa657;"></div></div>
+  </div>
+</div>
+
+<div class="alert-panel">
+  <h2>⚠ Active Alerts</h2>
+  <div id="alerts-list"><p style="color:#8b949e">No active alerts.</p></div>
+</div>
+
+<div class="charts-grid">
+  <div class="chart-card"><h3>Temperature History</h3><canvas id="chart-temp"></canvas></div>
+  <div class="chart-card"><h3>Vibration History</h3><canvas id="chart-vib"></canvas></div>
+</div>
+
+<script>
+const BROKER_URL = "wss://mqtt.your-cloud-broker.com:9001";
+const TOPICS = {
+  "factory/zone1/temperature": "temp",
+  "factory/zone1/humidity":    "humid",
+  "factory/zone1/pressure":    "pressure",
+  "factory/zone1/vibration":   "vibration",
+  "factory/zone1/current":     "current",
+  "factory/zone1/alert":       "alert"
+};
+const MAX_POINTS = 30;
+const tempData = [], vibData = [], labels = [];
+
+function makeChart(id, label, color) {
+  return new Chart(document.getElementById(id), {
+    type: "line",
+    data: { labels, datasets: [{ label, borderColor: color, data: [], tension: 0.4, fill: false, pointRadius: 2 }] },
+    options: { animation: false, scales: { y: { ticks: { color:"#8b949e" }, grid: { color:"#21262d" } }, x: { ticks: { color:"#8b949e" }, grid: { color:"#21262d" } } }, plugins: { legend: { labels: { color:"#e6edf3" } } } }
+  });
+}
+const chartTemp = makeChart("chart-temp", "°C", "#58a6ff");
+const chartVib  = makeChart("chart-vib",  "g",  "#f0883e");
+
+function pushChart(chart, dataArr, value) {
+  const t = new Date().toLocaleTimeString();
+  if (labels.length > MAX_POINTS) labels.shift();
+  if (dataArr.length > MAX_POINTS) dataArr.shift();
+  labels.push(t);
+  dataArr.push(value);
+  chart.update();
+}
+
+const client = mqtt.connect(BROKER_URL, { username: "iot_user", password: "iot_password" });
+client.on("connect", () => {
+  document.getElementById("conn-status").textContent = "● Connected";
+  Object.keys(TOPICS).forEach(t => client.subscribe(t));
+});
+client.on("error", e => { document.getElementById("conn-status").textContent = "● Error: " + e; });
+
+client.on("message", (topic, message) => {
+  try {
+    const data = JSON.parse(message.toString());
+    const key  = TOPICS[topic];
+    if (key === "alert") {
+      const list = document.getElementById("alerts-list");
+      list.innerHTML = "";
+      (data.alerts || []).forEach(a => {
+        list.innerHTML += `<div class="alert-item">⚠ <b>${a.type}</b>: ${a.value} (limit: ${a.limit}) on ${data.device}</div>`;
+      });
+    } else if (key) {
+      const el  = document.getElementById("val-" + key);
+      const bar = document.getElementById("bar-" + key);
+      if (el)  el.textContent  = parseFloat(data.v).toFixed(1);
+      if (bar) bar.style.width = Math.min(data.v, 100) + "%";
+      if (key === "temp")      pushChart(chartTemp, tempData, data.v);
+      if (key === "vibration") pushChart(chartVib,  vibData,  data.v);
+    }
+  } catch(e) { console.warn("Parse error:", e); }
+});
+</script>
+</body>
+</html>
